@@ -1,67 +1,131 @@
 
-name: POOL REFLECT Android APK
+name: POOL REFLECT - Android APK Build
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build POOL REFLECT APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Install Android SDK packages
+      - name: Check uploaded bundle
+        shell: bash
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          echo "Repository files:"
+          ls -lah
+          test -f POOL_REFLECT_GITHUB_UPLOAD_BUNDLE.zip || {
+            echo "::error::POOL_REFLECT_GITHUB_UPLOAD_BUNDLE.zip missing from repository root"
+            exit 1
+          }
 
-      - name: Extract uploaded source bundle
+      - name: Extract source project
+        shell: bash
         run: |
-          test -f POOL_REFLECT_GITHUB_UPLOAD_BUNDLE.zip
-          mkdir -p bundle
+          set -euo pipefail
+
+          mkdir -p bundle project
+
           unzip -o POOL_REFLECT_GITHUB_UPLOAD_BUNDLE.zip -d bundle
-          SOURCE_ZIP="$(find bundle -type f -name 'POOL_REFLECT_FIXED_SOURCE.zip' -print -quit)"
-          test -n "$SOURCE_ZIP"
-          mkdir -p project
-          unzip -o "$SOURCE_ZIP" -d project
-          PROJECT_DIR="$(dirname "$(find project -name settings.gradle.kts -print -quit)")"
-          test -n "$PROJECT_DIR"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+          SOURCE_ZIP="$(find bundle -type f \
+            -name 'POOL_REFLECT_FIXED_SOURCE.zip' -print -quit)"
+
+          if [ -z "$SOURCE_ZIP" ]; then
+            echo "::error::POOL_REFLECT_FIXED_SOURCE.zip not found inside uploaded bundle"
+            find bundle -maxdepth 4 -type f
+            exit 1
+          fi
+
+          echo "Found source: $SOURCE_ZIP"
+          unzip -o "$SOURCE_ZIP" -d project
+
+          SETTINGS_FILE="$(find project -type f \
+            -name 'settings.gradle.kts' -print -quit)"
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::settings.gradle.kts not found in source ZIP"
+            find project -maxdepth 5 -type f
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "::error::app/build.gradle.kts not found"
+            find "$PROJECT_DIR" -maxdepth 4 -type f
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project found at: $PROJECT_DIR"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.7'
 
-      - name: Build and test APK
+      - name: Check build environment
         run: |
+          java -version
+          gradle --version
+          sdkmanager --version
+
+      - name: Run tests and build APK
+        shell: bash
+        run: |
+          set -euo pipefail
           cd "$PROJECT_DIR"
-          gradle testDebugUnitTest assembleDebug
 
-      - name: Verify APK
+          gradle --no-daemon \
+            :app:testDebugUnitTest \
+            :app:assembleDebug
+
+      - name: Locate and verify APK
+        shell: bash
         run: |
-          APK="$(find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
-          test -n "$APK"
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          set -euo pipefail
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+          APK="$(find "$PROJECT_DIR" -type f \
+            -path '*/build/outputs/apk/debug/*.apk' \
+            -print -quit)"
+
+          if [ -z "$APK" ]; then
+            echo "::error::Debug APK was not generated"
+            find "$PROJECT_DIR" -type d -path '*/build/outputs/*'
+            exit 1
+          fi
+
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          echo "APK generated: $APK"
+          ls -lh "$APK"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$APK"
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v7
         with:
           name: POOL-REFLECT-debug-APK
           path: ${{ env.APK_PATH }}
