@@ -1,0 +1,70 @@
+
+name: POOL REFLECT Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Extract uploaded source bundle
+        run: |
+          test -f POOL_REFLECT_GITHUB_UPLOAD_BUNDLE.zip
+          mkdir -p bundle
+          unzip -o POOL_REFLECT_GITHUB_UPLOAD_BUNDLE.zip -d bundle
+          SOURCE_ZIP="$(find bundle -type f -name 'POOL_REFLECT_FIXED_SOURCE.zip' -print -quit)"
+          test -n "$SOURCE_ZIP"
+          mkdir -p project
+          unzip -o "$SOURCE_ZIP" -d project
+          PROJECT_DIR="$(dirname "$(find project -name settings.gradle.kts -print -quit)")"
+          test -n "$PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build and test APK
+        run: |
+          cd "$PROJECT_DIR"
+          gradle testDebugUnitTest assembleDebug
+
+      - name: Verify APK
+        run: |
+          APK="$(find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
+          test -n "$APK"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: POOL-REFLECT-debug-APK
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 7
+          
